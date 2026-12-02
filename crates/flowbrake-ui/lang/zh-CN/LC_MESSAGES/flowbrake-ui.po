@@ -16,9 +16,6 @@ msgstr "自适应"
 msgid "Administrator privileges are required to start the interceptor."
 msgstr "启动拦截器需要管理员权限。"
 
-msgid "All traffic"
-msgstr "全部流量"
-
 msgid "Blank or 0: off"
 msgstr "留空或 0：关闭"
 
@@ -108,6 +105,9 @@ msgstr "下载 Kb/s"
 
 msgid "Download loss %"
 msgstr "下载丢包 %"
+
+msgid "  Loss {0}"
+msgstr "  丢包 {0}"
 
 msgid "Enter a percentage from 0 to 100 with at most two decimal places"
 msgstr "请输入 0 到 100 的百分比，最多两位小数"

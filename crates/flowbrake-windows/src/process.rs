@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, FillRect, GetDC, GetDIBits,
@@ -14,7 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGetFileInfoW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, HICON};
@@ -44,6 +44,7 @@ impl ProcessMetadataCache {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessDetails {
     pub pid: u32,
+    pub creation_time: u64,
     pub name: String,
     pub display_name: String,
     pub exe_path: PathBuf,
@@ -56,7 +57,7 @@ pub struct ProcessIcon {
 }
 
 pub fn process_details(pid: u32, cache: &mut ProcessMetadataCache) -> Option<ProcessDetails> {
-    let exe_path = process_image_path(pid)?;
+    let (exe_path, creation_time) = process_image(pid)?;
     let name = exe_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -64,6 +65,7 @@ pub fn process_details(pid: u32, cache: &mut ProcessMetadataCache) -> Option<Pro
     let display_name = cache.display_name_for_path(&exe_path, &name);
     Some(ProcessDetails {
         pid,
+        creation_time,
         name,
         display_name,
         exe_path,
@@ -75,7 +77,8 @@ pub fn process_details_uncached(pid: u32) -> Option<ProcessDetails> {
 }
 
 pub fn process_name(pid: u32) -> Option<String> {
-    process_image_path(pid)?
+    process_image(pid)?
+        .0
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(str::to_string)
@@ -140,7 +143,7 @@ pub fn process_icon(path: &Path) -> Option<ProcessIcon> {
     icon
 }
 
-fn process_image_path(pid: u32) -> Option<PathBuf> {
+fn process_image(pid: u32) -> Option<(PathBuf, u64)> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return None;
@@ -149,16 +152,24 @@ fn process_image_path(pid: u32) -> Option<PathBuf> {
     let mut buffer = vec![0u16; 32_768];
     let mut len = buffer.len() as u32;
     let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) };
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let got_times =
+        unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
     unsafe {
         CloseHandle(handle);
     }
 
-    if ok == 0 || len == 0 {
+    if ok == 0 || len == 0 || got_times == 0 {
         return None;
     }
 
     buffer.truncate(len as usize);
-    Some(PathBuf::from(OsString::from_wide(&buffer)))
+    let creation_time =
+        (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+    Some((PathBuf::from(OsString::from_wide(&buffer)), creation_time))
 }
 
 fn friendly_display_name(path: &Path) -> Option<String> {

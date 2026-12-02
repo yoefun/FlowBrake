@@ -5,6 +5,7 @@ export { Translations } from "translations.slint";
 
 export struct ProcessRow {
     process: string,
+    loss: string,
     pid: string,
     icon: image,
     show-icon: bool,
@@ -114,6 +115,7 @@ component IconSlot inherits Rectangle {
 // Nest VerticalLayout spacers for vertical center + HorizontalLayout start for left align.
 component ProcessCell inherits Rectangle {
     in property <string> text;
+    in property <string> loss;
     in property <image> icon;
     in property <bool> show-icon;
     in property <bool> use-computer-icon;
@@ -171,6 +173,13 @@ component ProcessCell inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-alignment: left;
                     overflow: elide;
+                }
+
+                if root.loss != "" : Text {
+                    text: @tr("  Loss {0}", root.loss);
+                    color: root.foreground;
+                    font-size: 11px;
+                    vertical-alignment: center;
                 }
             }
         }
@@ -687,7 +696,7 @@ export component AppWindow inherits Window {
     property <length> sidebar-tab-slot-width: 130px;
     property <length> sidebar-details-bottom-padding: 24px;
     property <length> sidebar-details-scroll-height:
-        (root.selected-show-connections ? 762px : 728px)
+        (root.selected-show-connections ? 694px : 626px)
             + (root.selected-dl-loss-error != "" ? 30px : 0px)
             + (root.selected-ul-loss-error != "" ? 30px : 0px)
             + (root.selected-dl-delay-error != "" ? 30px : 0px)
@@ -848,6 +857,7 @@ export component AppWindow inherits Window {
 
                                 ProcessCell {
                                     text: row.process;
+                                    loss: row.loss;
                                     icon: row.icon;
                                     show-icon: row.show-icon;
                                     use-computer-icon: row.use-computer-icon;
@@ -982,10 +992,23 @@ export component AppWindow inherits Window {
                                 spacing: 6px;
 
                                 InfoPair { label: @tr("Row Type"); value: root.selected-kind; }
-                                InfoPair { label: "PID"; value: root.selected-pid; }
-                                InfoPair { label: "PIDs"; value: root.selected-pids; }
-                                InfoPair { label: @tr("Download"); value: root.selected-dl-speed; }
-                                InfoPair { label: @tr("Upload"); value: root.selected-ul-speed; }
+                                if root.selected-pid != "": InfoPair { label: "PID"; value: root.selected-pid; }
+                                if root.selected-pids != "": InfoPair { label: "PIDs"; value: root.selected-pids; }
+                                HorizontalLayout {
+                                    height: 28px;
+                                    spacing: 8px;
+
+                                    InfoPair {
+                                        horizontal-stretch: 1;
+                                        label: @tr("Download");
+                                        value: root.selected-dl-speed;
+                                    }
+                                    InfoPair {
+                                        horizontal-stretch: 1;
+                                        label: @tr("Upload");
+                                        value: root.selected-ul-speed;
+                                    }
+                                }
 
                                 Rectangle { height: 1px; background: #e2e8f0; }
 

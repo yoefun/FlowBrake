@@ -370,6 +370,7 @@ pub fn format_loss_percent(basis_points: Option<u16>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub pid: u32,
+    pub creation_time: u64,
     pub name: String,
     pub display_name: String,
     pub exe_path: String,
@@ -380,6 +381,7 @@ impl ProcessInfo {
         let name = name.into();
         Self {
             pid,
+            creation_time: 0,
             display_name: name.clone(),
             exe_path: String::new(),
             name,

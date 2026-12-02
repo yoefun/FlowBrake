@@ -15,9 +15,6 @@ msgstr ""
 msgid "Administrator privileges are required to start the interceptor."
 msgstr ""
 
-msgid "All traffic"
-msgstr ""
-
 msgid "Blank or 0: off"
 msgstr ""
 
@@ -106,6 +103,9 @@ msgid "Download Kb/s"
 msgstr ""
 
 msgid "Download loss %"
+msgstr ""
+
+msgid "  Loss {0}"
 msgstr ""
 
 msgid "Enter a percentage from 0 to 100 with at most two decimal places"

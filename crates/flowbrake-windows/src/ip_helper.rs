@@ -100,6 +100,7 @@ pub fn get_network_processes(
         .filter_map(|pid| {
             process_details(pid, cache).map(|details| ProcessInfo {
                 pid: details.pid,
+                creation_time: details.creation_time,
                 name: details.name,
                 display_name: details.display_name,
                 exe_path: details.exe_path.to_string_lossy().into_owned(),

@@ -82,7 +82,7 @@ struct AppState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TableFingerprint {
-    pids: Vec<u32>,
+    instances: HashMap<u32, u64>,
     expanded: Vec<String>,
 }
 
@@ -91,11 +91,16 @@ impl TableFingerprint {
         processes: &[flowbrake_core::ProcessInfo],
         expanded: &HashSet<String>,
     ) -> Self {
-        let mut pids: Vec<u32> = processes.iter().map(|process| process.pid).collect();
-        pids.sort_unstable();
+        let instances = processes
+            .iter()
+            .map(|process| (process.pid, process.creation_time))
+            .collect();
         let mut expanded: Vec<String> = expanded.iter().cloned().collect();
         expanded.sort_unstable();
-        Self { pids, expanded }
+        Self {
+            instances,
+            expanded,
+        }
     }
 }
 
@@ -134,7 +139,7 @@ impl AppState {
             icon_cache: HashMap::new(),
             process_cache: ProcessMetadataCache::default(),
             table_fingerprint: TableFingerprint {
-                pids: Vec::new(),
+                instances: HashMap::new(),
                 expanded: Vec::new(),
             },
             ui_rows: None,
@@ -205,8 +210,7 @@ impl AppState {
             return Ok(());
         }
         self.engine.stop();
-        self.push_all_rules();
-        self.engine.start().map_err(|err| err.to_string())
+        self.start()
     }
 
     fn fetch_processes(&mut self) -> Vec<flowbrake_core::ProcessInfo> {
@@ -217,18 +221,48 @@ impl AppState {
         )
     }
 
-    fn apply_name_rules_from(&mut self, processes: &[flowbrake_core::ProcessInfo]) {
-        let added = inherit_name_rules(&mut self.rules, &self.name_rules, processes);
-
-        if self.engine.is_running() {
-            for (pid, rule) in added {
-                self.engine
-                    .apply(EngineCommand::UpdateRule(pid, runtime_rule(&rule)));
+    fn sync_process_rules(
+        &mut self,
+        processes: &[flowbrake_core::ProcessInfo],
+        next: &TableFingerprint,
+    ) {
+        let previous = &self.table_fingerprint.instances;
+        let same_instance = |pid: &u32| {
+            next.instances
+                .get(pid)
+                .is_some_and(|time| previous.get(pid) == Some(time))
+        };
+        if let Some(RowSelection::Child(pid)) = self.selected
+            && !same_instance(&pid)
+        {
+            self.selected = None;
+        }
+        let mut expired = Vec::new();
+        self.rules.retain(|pid, _| {
+            let keep = same_instance(pid);
+            if !keep {
+                expired.push(*pid);
             }
+            keep
+        });
+        if !expired.is_empty() {
+            self.engine.apply(EngineCommand::UpdateRuleForPids(
+                expired,
+                ProcessRule::default(),
+            ));
+        }
+        for (pid, rule) in inherit_name_rules(&mut self.rules, &self.name_rules, processes) {
+            self.engine
+                .apply(EngineCommand::UpdateRule(pid, runtime_rule(&rule)));
         }
     }
 
-    fn rebuild_rows_from(&mut self, processes: &[flowbrake_core::ProcessInfo]) {
+    fn rebuild_rows_from(
+        &mut self,
+        processes: &[flowbrake_core::ProcessInfo],
+        fingerprint: TableFingerprint,
+    ) {
+        self.sync_process_rules(processes, &fingerprint);
         self.rows = build_process_rows(
             processes,
             &self.expanded,
@@ -238,7 +272,21 @@ impl AppState {
             SortColumn::Process,
             SortDirection::Ascending,
         );
+        for row in &mut self.rows {
+            if let RowKind::Group {
+                process_name, pids, ..
+            } = &row.kind
+                && pids.len() > 1
+            {
+                row.rule = self
+                    .name_rules
+                    .get(&process_name.to_lowercase())
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
         self.refresh_row_speeds();
+        self.table_fingerprint = fingerprint;
     }
 
     fn refresh_row_speeds(&mut self) {
@@ -265,9 +313,8 @@ impl AppState {
 
     fn rebuild_rows(&mut self) {
         let processes = self.fetch_processes();
-        self.apply_name_rules_from(&processes);
-        self.rebuild_rows_from(&processes);
-        self.table_fingerprint = TableFingerprint::from_processes(&processes, &self.expanded);
+        let fingerprint = TableFingerprint::from_processes(&processes, &self.expanded);
+        self.rebuild_rows_from(&processes, fingerprint);
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -662,7 +709,7 @@ impl AppState {
                 ));
             }
             RowKind::Child { pid, .. } => {
-                self.update_pid_rule(*pid, rule.clone());
+                self.rules.insert(*pid, rule.clone());
                 self.engine
                     .apply(EngineCommand::UpdateRule(*pid, runtime_rule(&rule)));
             }
@@ -1051,9 +1098,6 @@ fn refresh_language_text(app: &AppWindow, state: &AppState) {
             RowKind::Group { .. } => tr.invoke_process(),
             RowKind::Child { .. } => tr.invoke_process_instance(),
         });
-        if global {
-            app.set_selected_pids(tr.invoke_all_traffic());
-        }
         app.set_selected_loss_hint(if global {
             tr.invoke_loss_off_hint()
         } else {
@@ -1351,6 +1395,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 state_ref.engine.is_running()
             };
+            render_rows(&app, &state);
             if needs_restart {
                 let result = state.borrow_mut().restart_engine();
                 if let Err(err) = result {
@@ -1360,7 +1405,6 @@ fn main() -> Result<(), slint::PlatformError> {
             app.set_ipv6_enabled(enabled);
             app.set_running(state.borrow().engine.is_running());
             persist_settings(&app, &state);
-            render_rows(&app, &state);
         });
     }
 
@@ -1541,6 +1585,7 @@ fn apply_engine_start(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         return;
     }
 
+    render_rows(app, state);
     let result = state.borrow_mut().start();
     match result {
         Ok(()) => {
@@ -1593,12 +1638,10 @@ fn refresh_table_on_tick(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let mut state_ref = state.borrow_mut();
     state_ref.refresh_connections();
     let processes = state_ref.fetch_processes();
-    state_ref.apply_name_rules_from(&processes);
     let fingerprint = TableFingerprint::from_processes(&processes, &state_ref.expanded);
 
     if fingerprint != state_ref.table_fingerprint {
-        state_ref.table_fingerprint = fingerprint;
-        state_ref.rebuild_rows_from(&processes);
+        state_ref.rebuild_rows_from(&processes, fingerprint);
         publish_full_table(app, &mut state_ref);
     } else {
         state_ref.refresh_row_speeds();
@@ -1732,10 +1775,8 @@ fn update_selected_sidebar(app: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
         RowKind::Global => (
             state.computer_name.clone(),
             app.global::<Translations>().invoke_computer().to_string(),
-            "-".to_string(),
-            app.global::<Translations>()
-                .invoke_all_traffic()
-                .to_string(),
+            String::new(),
+            String::new(),
         ),
         RowKind::Group {
             display_name, pids, ..
@@ -1751,9 +1792,13 @@ fn update_selected_sidebar(app: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
             if pids.len() == 1 {
                 pids[0].to_string()
             } else {
-                "-".to_string()
+                String::new()
             },
-            join_pids(pids),
+            if pids.len() > 1 {
+                join_pids(pids)
+            } else {
+                String::new()
+            },
         ),
         RowKind::Child {
             display_name, pid, ..
@@ -1763,7 +1808,7 @@ fn update_selected_sidebar(app: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
                 .invoke_process_instance()
                 .to_string(),
             pid.to_string(),
-            pid.to_string(),
+            String::new(),
         ),
     };
 
@@ -1915,9 +1960,6 @@ fn to_ui_connection_row(connection: &TcpConnection, show_pid: bool) -> Connectio
 }
 
 fn join_pids(pids: &[u32]) -> String {
-    if pids.is_empty() {
-        return "-".to_string();
-    }
     pids.iter()
         .map(u32::to_string)
         .collect::<Vec<_>>()
@@ -2015,6 +2057,18 @@ fn to_ui_row(
 
     ProcessRow {
         process,
+        loss: [
+            ("↓", row.rule.download_loss_basis_points),
+            ("↑", row.rule.upload_loss_basis_points),
+        ]
+        .into_iter()
+        .filter_map(|(arrow, loss)| {
+            let loss = loss.filter(|value| *value > 0)?;
+            Some(format!("{arrow}{}%", format_loss_percent(Some(loss))))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into(),
         pid,
         icon: icon_for_exe_path(icon_cache, exe_path),
         show_icon,
@@ -2191,6 +2245,7 @@ mod tests {
         assert_eq!(connections_summary(&app, 2), "2 TCP connections");
         assert!(change_language(&app, &state, 1));
         assert_eq!(tr.invoke_off(), "关闭");
+        assert_eq!(model.row_data(0).unwrap().loss, "↓12.5%");
         assert_eq!(connections_summary(&app, 1), "1 个 TCP 连接");
         assert_eq!(connections_summary(&app, 2), "2 个 TCP 连接");
         assert_eq!(
@@ -2207,6 +2262,8 @@ mod tests {
             tr.invoke_save_failed("error 5".into())
         );
         assert_eq!(app.get_selected_kind(), tr.invoke_computer());
+        assert_eq!(app.get_selected_pid(), "");
+        assert_eq!(app.get_selected_pids(), "");
         assert_eq!(app.get_selected_dl_loss_error(), tr.invoke_loss_invalid());
         assert_eq!(app.get_selected_dl_delay_error(), tr.invoke_delay_invalid());
         assert_eq!(app.get_selected_ul_delay_error(), tr.invoke_delay_invalid());
@@ -2440,6 +2497,31 @@ mod tests {
                 }
             }
         }
+        {
+            let mut state = state.borrow_mut();
+            let processes = [
+                flowbrake_core::ProcessInfo::new(42001, "example.exe"),
+                flowbrake_core::ProcessInfo::new(42002, "example.exe"),
+                flowbrake_core::ProcessInfo::new(42003, "single.exe"),
+            ];
+            let fingerprint = TableFingerprint::from_processes(&processes, &state.expanded);
+            state.rebuild_rows_from(&processes, fingerprint);
+        }
+        for (selection, pid, pids) in [
+            (
+                RowSelection::Group("example.exe".into()),
+                "",
+                "42001, 42002",
+            ),
+            (RowSelection::Child(42002), "42002", ""),
+            (RowSelection::Group("single.exe".into()), "42003", ""),
+            (RowSelection::Global, "", ""),
+        ] {
+            state.borrow_mut().selected = Some(selection);
+            update_selected_sidebar(&app, &state);
+            assert_eq!(app.get_selected_pid(), pid);
+            assert_eq!(app.get_selected_pids(), pids);
+        }
         state.borrow_mut().selected = None;
         update_selected_sidebar(&app, &state);
         assert!(state.borrow().delay_download_draft.is_none());
@@ -2477,6 +2559,52 @@ mod tests {
         assert_eq!(added, vec![(20, group_rule)]);
         assert!(inherit_name_rules(&mut rules, &name_rules, &processes).is_empty());
         assert_eq!(rules.get(&10), Some(&child_rule));
+    }
+
+    #[test]
+    fn restored_group_rule_survives_pid_changes_and_discards_expired_overrides() {
+        let name = "mmc-live-studio-server64";
+        let saved = ProcessRule {
+            upload_kbps: 125,
+            upload_loss_basis_points: Some(2000),
+            ..Default::default()
+        };
+        let mut state = AppState::new(AppSettings {
+            name_rules: HashMap::from([(name.to_string(), saved.clone())]),
+            expanded: HashSet::from([name.to_string()]),
+            ..AppSettings::default()
+        });
+        let refresh = |state: &mut AppState, processes: &[flowbrake_core::ProcessInfo]| {
+            let next = TableFingerprint::from_processes(processes, &state.expanded);
+            assert_ne!(state.table_fingerprint, next);
+            state.rebuild_rows_from(processes, next);
+        };
+
+        let first = flowbrake_core::ProcessInfo::new(10, name);
+        let second = flowbrake_core::ProcessInfo::new(20, "MMC-Live-Studio-Server64");
+        refresh(&mut state, &[first.clone(), second.clone()]);
+        let first_child = state.rows[2].kind.clone();
+        state.apply_rule_to_row(&first_child, ProcessRule::default());
+
+        let third = flowbrake_core::ProcessInfo::new(30, name);
+        refresh(&mut state, &[first.clone(), second, third.clone()]);
+        assert_eq!(state.rows[1].rule, saved);
+        assert_eq!(state.rows[2].rule, ProcessRule::default());
+        assert_eq!(state.rows[4].rule, saved);
+        let mut active = state.engine.active_rule_pids();
+        active.sort_unstable();
+        assert_eq!(active, vec![20, 30]);
+
+        let replacement = flowbrake_core::ProcessInfo {
+            creation_time: 1,
+            ..first
+        };
+        refresh(&mut state, &[replacement, third]);
+        assert_eq!(state.rows[2].rule, saved);
+        assert!(!state.rules.contains_key(&20));
+        let mut active = state.engine.active_rule_pids();
+        active.sort_unstable();
+        assert_eq!(active, vec![10, 30]);
     }
 
     #[test]
