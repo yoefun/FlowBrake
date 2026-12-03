@@ -48,8 +48,8 @@ New-Item -ItemType Directory -Path $stageDir | Out-Null
 
 $files = @(
     @{ Source = $binaryPath; Destination = "FlowBrake.exe" },
-    @{ Source = (Join-Path $targetDir "WinDivert.dll"); Destination = "WinDivert.dll" },
-    @{ Source = (Join-Path $targetDir "WinDivert64.sys"); Destination = "WinDivert64.sys" },
+    @{ Source = (Join-Path $repoRoot "third_party/windivert/WinDivert.dll"); Destination = "WinDivert.dll" },
+    @{ Source = (Join-Path $repoRoot "third_party/windivert/WinDivert64.sys"); Destination = "WinDivert64.sys" },
     @{ Source = (Join-Path $repoRoot "README.md"); Destination = "README.md" },
     @{ Source = (Join-Path $repoRoot "README.zh-CN.md"); Destination = "README.zh-CN.md" },
     @{ Source = (Join-Path $repoRoot "LICENSE"); Destination = "LICENSE" },
